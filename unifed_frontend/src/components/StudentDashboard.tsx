@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, DragEvent, ChangeEvent } from "react";
 import type { User, Course, CourseMaterial, Announcement, Assignment, Submission, Exam, ExamAttempt, Grade, LibraryResource } from "../types";
-import { CampusDatabase } from "../services/api";
+import { api, CampusDatabase } from "../services/api";
 import { UniversityTopBar, AcademicFooter, UniversitySeal } from "./UniversityHeader";
 import { SmartAICopilot } from "./SmartAICopilot";
 import { SmartCampusFacilities } from "./SmartCampusFacilities";
@@ -561,30 +561,14 @@ export default function StudentDashboard({ user, onLogout }: StudentDashboardPro
     }
 
     try {
-      const API = import.meta.env.VITE_API_URL || "https://unifed-smart-campus.onrender.com/api";
-      const token = localStorage.getItem("access_token");
+// 1. Request verification token using the authenticated Axios instance.
+// The response interceptor automatically refreshes an expired access token.
+const { data: verificationToken } = await api.post(
+  "/face-verification/request_token/",
+  { exam_id: exam.id }
+);
 
-      if (!token) {
-       throw new Error("No access_token in localStorage — please log out and log in again.");
-      }
-
-      // 1. Request verification token
-      const tokenRes = await fetch(`${API}/face-verification/request_token/`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ exam_id: exam.id }),
-      });
-
-      if (!tokenRes.ok) {
-        const errText = await tokenRes.text();
-        throw new Error(`Token request failed (${tokenRes.status}): ${errText}`);
-      }
-
-      await tokenRes.json();
-
+console.log("[Exam] Face verification token requested successfully.");
       // 2. Create exam attempt
       const createdAttempt: any = await CampusDatabase.createExamAttempt({
         exam: exam.id,
@@ -632,19 +616,21 @@ export default function StudentDashboard({ user, onLogout }: StudentDashboardPro
         user.id, user.fullName, "STUDENT", "Start Exam", "Exam", exam.id,
         `Started online exam: ${exam.examTitle}`
       );
-    } catch (err: any) {
-      console.error("START EXAM FAILED:", err);
-      const detail =
-        err?.response?.data?.detail ||
-        err?.response?.data?.error ||
-        (err?.response?.data && typeof err.response.data === "object"
-          ? JSON.stringify(err.response.data)
-          : null) ||
-        err?.message ||
-        String(err);
+} catch (err: any) {
+  console.error("START EXAM FAILED:", {
+    status: err?.response?.status,
+    data: err?.response?.data,
+    message: err?.message,
+  });
 
-      toast.error("Failed to start exam", { description: detail, duration: 8000 });
-    }
+  toast.error("Failed to start exam", {
+    description:
+      JSON.stringify(err?.response?.data) ||
+      err?.message ||
+      "Unknown error",
+    duration: 10000,
+  });
+}
   };
 
   const handleSelectAnswer = (questionIndex: number, answer: string) => {

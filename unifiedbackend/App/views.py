@@ -1030,8 +1030,69 @@ class ExamViewSet(BaseViewSet):
             _sync_exam_grade(student, exam, score)
         return Response(ExamAttemptSerializer(attempt, context={'request': request}).data)
 
+
     @action(detail=True, methods=['post'], permission_classes=[permissions.IsAuthenticated])
     def push(self, request, pk=None):
+        exam = self.get_object()
+        user = request.user
+
+        self._require_exam_manager(user, exam)
+
+        is_pushed = request.data.get('is_pushed', True)
+
+        if not isinstance(is_pushed, bool):
+            return Response(
+                {'error': 'is_pushed must be true or false.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # Unpublish exam
+        if not is_pushed:
+            exam.is_pushed = False
+            exam.status = 'DRAFT'
+            exam.pushed_at = None
+            exam.save(update_fields=[
+                'is_pushed', 'status', 'pushed_at', 'updated_at'
+            ])
+            return Response(self.get_serializer(exam).data)
+
+        # Validate exam schedule before publishing
+        now = timezone.now()
+
+        if exam.duration_minutes <= 0:
+            return Response(
+                {'error': 'Exam duration must be greater than zero.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if exam.exam_date <= now:
+            exam_end = exam.exam_date + timedelta(
+                minutes=exam.duration_minutes
+            )
+
+            if now > exam_end:
+                return Response(
+                    {'error': 'Cannot publish an exam whose scheduled time has expired. Please reschedule it.'},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+        # Set the correct publication status
+        exam.is_pushed = True
+
+        if now < exam.exam_date:
+            exam.status = 'SCHEDULED'
+        else:
+            exam.status = 'ACTIVE'
+
+        exam.pushed_at = now
+
+        if not exam.created_by:
+            exam.created_by = user.full_name
+
+        exam.save()
+
+        return Response(self.get_serializer(exam).data)
+
         exam = self.get_object()
         user = request.user
         self._require_exam_manager(user, exam)
