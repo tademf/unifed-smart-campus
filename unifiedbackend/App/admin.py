@@ -238,6 +238,35 @@ class DormMaintenanceRequestAdmin(admin.ModelAdmin):
     list_filter = ['status', 'room']
     ordering = ['-created_at']
 
+# ---------- MATERIAL MANAGEMENT SYSTEM ----------
+@admin.register(MaterialInventoryItem)
+class MaterialInventoryItemAdmin(admin.ModelAdmin):
+    list_display = [
+        'itemCode', 'name', 'category',
+        'quantityInStock', 'unit', 'status'
+    ]
+    search_fields = ['itemCode', 'name', 'category']
+    list_filter = ['category', 'status']
+
+
+@admin.register(MaterialRequisition)
+class MaterialRequisitionAdmin(admin.ModelAdmin):
+    list_display = [
+        'requisitionNumber', 'requesterName',
+        'department', 'urgency', 'status', 'requestedDate'
+    ]
+    search_fields = ['requisitionNumber', 'requesterName', 'department']
+    list_filter = ['urgency', 'status', 'department']
+
+
+@admin.register(RequisitionItem)
+class RequisitionItemAdmin(admin.ModelAdmin):
+    list_display = [
+        'requisition', 'itemCode', 'itemName',
+        'quantityRequested', 'unit'
+    ]
+    search_fields = ['itemCode', 'itemName']
+
 
 # ---------- CUSTOM ADMIN SITE ----------
 admin.site.site_header = "Unified Smart Campus Management System"

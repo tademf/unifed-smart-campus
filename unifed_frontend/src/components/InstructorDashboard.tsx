@@ -1213,8 +1213,16 @@ status: created?.status ?? "DRAFT",
       alert("Please choose an item from the university store catalog.");
       return;
     }
-    const itemObj = storeCatalog.find((i) => i.id === reqSelectedItemId);
-    if (!itemObj) return;
+const itemObj = storeCatalog.find(
+  (i) => String(i.id) === String(reqSelectedItemId)
+);
+   if (!itemObj) {
+  console.error("ERROR: Selected item not found in storeCatalog");
+  alert("Selected item was not found. Please select an item again.");
+  return;
+}
+
+console.log("5. Selected item:", itemObj);
 
     const newReq: MaterialRequisition = {
       id: "REQ_" + Date.now(),
@@ -1239,10 +1247,11 @@ status: created?.status ?? "DRAFT",
       remarks: reqRemarks.trim() || undefined
     };
 
-    setSubmittingStoreRequisition(true);
-    try {
-      await CampusDatabase.addMaterialRequisition(newReq);
-      setMyStoreRequisitions((current) => [newReq, ...current]);
+setSubmittingStoreRequisition(true);
+try {
+  console.log("6. Sending requisition to CampusDatabase...", newReq);
+await CampusDatabase.addMaterialRequisition(newReq);
+console.log("7. Requisition saved successfully!");      setMyStoreRequisitions((current) => [newReq, ...current]);
       setShowNewRequisitionModal(false);
       setReqRemarks("");
 
@@ -3419,8 +3428,7 @@ status: created?.status ?? "DRAFT",
       {/* ✅ NEW: NEW REQUISITION MODAL FOR INSTRUCTOR */}
       <AnimatePresence>
         {showNewRequisitionModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-xs">
-            <motion.div
+<div className="fixed inset-0 z-[1000] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-xs pointer-events-auto">            <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
@@ -3442,8 +3450,13 @@ status: created?.status ?? "DRAFT",
                 </button>
               </div>
 
-              <form onSubmit={handleSubmitStoreRequisition} className="p-6 space-y-4 text-xs">
-                <div className="space-y-1">
+<form
+  onSubmit={(e) => {
+    console.log("FORM SUBMIT EVENT FIRED");
+    handleSubmitStoreRequisition(e);
+  }}
+  className="p-6 space-y-4 text-xs"
+>                <div className="space-y-1">
                   <label className="font-bold text-slate-800">Select Item From University Store *</label>
                   <select
                     required
@@ -3518,13 +3531,13 @@ status: created?.status ?? "DRAFT",
                   >
                     Cancel
                   </button>
-                  <button
-                    type="submit"
-                    disabled={submittingStoreRequisition}
-                    className="px-5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-60 text-white font-bold transition shadow-xs"
-                  >
-                    {submittingStoreRequisition ? "Submitting…" : "Send to Store Manager"}
-                  </button>
+<button
+  type="submit"
+  disabled={submittingStoreRequisition}
+  className="px-5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-60 text-white font-bold transition shadow-xs"
+>
+  {submittingStoreRequisition ? "Submitting…" : "Send to Store Manager"}
+</button>
                 </div>
               </form>
             </motion.div>
@@ -3535,8 +3548,7 @@ status: created?.status ?? "DRAFT",
       {/* ✅ NEW: PRINTABLE VOUCHER MODAL FOR INSTRUCTOR */}
       <AnimatePresence>
         {activeRequisitionVoucher && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-xs">
-            <motion.div
+<div className="fixed inset-0 z-[1000] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-xs pointer-events-auto">            <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
@@ -3630,7 +3642,6 @@ status: created?.status ?? "DRAFT",
           </div>
         )}
       </AnimatePresence>
-
       <AcademicFooter />
     </div>
   );

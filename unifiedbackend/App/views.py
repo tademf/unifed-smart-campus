@@ -36,7 +36,12 @@ import os
 import cloudinary.uploader
 import hashlib
 import secrets
+import base64
+import io
 
+from pypdf import PdfReader
+from pptx import Presentation
+from docx import Document
 from django.db import transaction
 from datetime import timedelta
 
@@ -3214,7 +3219,72 @@ class ZoomClassSessionViewSet(BaseViewSet):
             'message': 'Student admission request rejected.',
             'admission': ZoomClassAdmissionSerializer(admission).data,
         })
+def extract_course_material_text(material):
+    """
+    Extract readable text from a Base64-encoded PDF, PPTX, DOCX,
+    or plain-text course material.
+    """
+    raw_data = material.file_data or ""
 
+    if not raw_data:
+        return ""
+
+    try:
+        # Remove the data URL prefix, if present.
+        if raw_data.startswith("data:") and "," in raw_data:
+            raw_data = raw_data.split(",", 1)[1]
+
+        file_bytes = base64.b64decode(raw_data)
+
+        extracted_text = []
+
+        # PDF
+        if file_bytes.startswith(b"%PDF"):
+            reader = PdfReader(io.BytesIO(file_bytes))
+
+            for page in reader.pages:
+                text = page.extract_text() or ""
+                if text.strip():
+                    extracted_text.append(text)
+
+        # PowerPoint PPTX
+        elif file_bytes.startswith(b"PK"):
+            try:
+                presentation = Presentation(io.BytesIO(file_bytes))
+
+                for slide in presentation.slides:
+                    for shape in slide.shapes:
+                        if shape.has_text_frame:
+                            extracted_text.append(shape.text)
+
+                        if shape.has_table:
+                            for row in shape.table.rows:
+                                extracted_text.append(
+                                    " | ".join(cell.text for cell in row.cells)
+                                )
+            except Exception:
+                # Try DOCX if it wasn't a PowerPoint file.
+                document = Document(io.BytesIO(file_bytes))
+
+                for paragraph in document.paragraphs:
+                    if paragraph.text.strip():
+                        extracted_text.append(paragraph.text)
+
+        else:
+            # Plain text fallback
+            try:
+                return file_bytes.decode("utf-8")[:12000]
+            except UnicodeDecodeError:
+                return ""
+
+        return "\n".join(extracted_text)[:12000]
+
+    except Exception as e:
+        print(
+            f"[extract_course_material_text] "
+            f"Material {material.id} failed: {type(e).__name__}: {e}"
+        )
+        return ""
 # ---------- AI ----------
 class AIViewSet(viewsets.GenericViewSet):
     permission_classes = [permissions.IsAuthenticated]
@@ -3269,24 +3339,292 @@ class AIViewSet(viewsets.GenericViewSet):
             'recommended_action': 'Academic intervention required' if dropout_probability > 0.3 else 'Continue monitoring'
         })
 
-    @action(detail=False, methods=['post'])
+    @action(detail=False, methods=['post'], url_path='generate-exam')
     def generate_exam(self, request):
-        topic = request.data.get('topic')
+        topic = request.data.get('topic', '')
+        topic = topic.strip() if isinstance(topic, str) else ''
+
+        course_id = request.data.get('courseId')
         num_questions = request.data.get('numberOfQuestions', 4)
         difficulty = request.data.get('difficulty', 'Medium')
 
-        questions = []
-        for i in range(num_questions):
-            questions.append({
-                'questionText': f'Sample {difficulty} question on {topic} #{i + 1}',
-                'questionType': 'MCQ',
-                'options': ['Option A', 'Option B', 'Option C', 'Option D'],
-                'correctAnswer': 'Option A',
-                'marks': 5
-            })
-        return Response({'success': True, 'questions': questions})
+        if not topic:
+            return Response(
+                {'success': False, 'error': 'Topic is required.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
 
+        try:
+            num_questions = int(num_questions)
+            if not 1 <= num_questions <= 20:
+                raise ValueError()
+        except (TypeError, ValueError):
+            return Response(
+                {'success': False, 'error': 'Question quantity must be between 1 and 20.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
 
+        if difficulty not in ['Easy', 'Medium', 'Hard']:
+            return Response(
+                {'success': False, 'error': 'Invalid difficulty level.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if not course_id:
+            return Response(
+                {'success': False, 'error': 'Course ID is required.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # Retrieve the selected course.
+        course = Course.objects.filter(id=course_id).first()
+
+        if not course:
+            return Response(
+                {'success': False, 'error': 'Selected course was not found.'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        # Retrieve only materials belonging to this course.
+        materials = CourseMaterial.objects.filter(course=course)
+
+        material_sections = []
+
+        for material in materials:
+            extracted = extract_course_material_text(material)
+
+            if extracted.strip():
+                material_sections.append(
+                    f"""
+Material title: {material.title}
+File type: {material.file_type}
+Chapter/week: {material.chapter_week}
+Description: {material.description}
+
+Extracted content:
+{extracted}
+"""
+                )
+
+        course_material_text = "\n\n".join(material_sections)[:30000]
+
+        # Retrieve course outline if one exists.
+        outline = CourseOutlineForm.objects.filter(
+            course=course
+        ).first()
+
+        outline_text = ""
+
+        if outline:
+            outline_text = f"""
+Syllabus:
+{outline.syllabus or ''}
+
+Learning objectives:
+{outline.learning_objectives or ''}
+
+Weekly schedule:
+{outline.weekly_schedule or ''}
+"""
+
+        if not course_material_text.strip() and not outline_text.strip():
+            return Response(
+                {
+                    'success': False,
+                    'error': (
+                        'No readable course materials or outline were found. '
+                        'Please upload course learning materials first.'
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        prompt = f"""
+You are an experienced university examination question creator.
+
+Generate exactly {num_questions} original multiple-choice questions.
+
+COURSE INFORMATION:
+Course: {course.course_title}
+Course code: {course.course_code}
+Description: {course.description or 'Not provided'}
+
+SELECTED TOPIC:
+{topic}
+
+DIFFICULTY:
+{difficulty}
+
+COURSE OUTLINE:
+{outline_text}
+
+UPLOADED COURSE MATERIALS:
+{course_material_text}
+
+IMPORTANT REQUIREMENTS:
+
+1. Generate questions specifically about the selected topic.
+2. Use the uploaded course materials and outline as your primary sources.
+3. Do not generate unrelated university administration questions.
+4. Do not use unrelated campus information.
+5. Do not invent facts that are not supported by the learning content.
+6. If the requested topic is not covered in the provided materials, use only reliable general knowledge directly related to that topic.
+7. Generate exactly {num_questions} questions.
+8. Each question must have exactly four meaningful options.
+9. Only one option must be correct.
+10. The correctAnswer must exactly match one of the four options.
+11. Avoid duplicate questions.
+12. Each question is worth 5 marks.
+13. Match the requested difficulty.
+14. Return valid JSON only, without Markdown.
+
+Required JSON format:
+
+{{
+  "questions": [
+    {{
+      "questionText": "Question text",
+      "questionType": "MCQ",
+      "options": [
+        "Option A",
+        "Option B",
+        "Option C",
+        "Option D"
+      ],
+      "correctAnswer": "Exact correct option text",
+      "marks": 5
+    }}
+  ]
+}}
+"""
+
+        try:
+            client = _get_groq_client()
+        except RuntimeError as e:
+            return Response(
+                {'success': False, 'error': str(e)},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE
+            )
+
+        models_to_try = [
+            "openai/gpt-oss-120b",
+            "openai/gpt-oss-20b",
+        ]
+
+        last_error = None
+
+        for model_name in models_to_try:
+            try:
+                completion = client.chat.completions.create(
+                    model=model_name,
+                    messages=[
+                        {
+                            'role': 'system',
+                            'content': (
+                                'You create accurate university examinations '
+                                'based on supplied course materials. '
+                                'Return valid JSON only.'
+                            )
+                        },
+                        {
+                            'role': 'user',
+                            'content': prompt
+                        }
+                    ],
+                    temperature=0.3,
+                    max_tokens=6000,
+                )
+
+                content = completion.choices[0].message.content
+
+                if not content:
+                    raise ValueError('AI returned an empty response.')
+
+                content = content.strip()
+
+                if content.startswith('```'):
+                    content = content.split('\n', 1)[-1]
+                    content = content.rsplit('```', 1)[0].strip()
+
+                start = content.find('{')
+                end = content.rfind('}')
+
+                if start == -1 or end == -1:
+                    raise ValueError('AI did not return valid JSON.')
+
+                parsed = json.loads(content[start:end + 1])
+                raw_questions = parsed.get('questions', [])
+
+                if not isinstance(raw_questions, list):
+                    raise ValueError('Invalid questions format.')
+
+                if len(raw_questions) != num_questions:
+                    raise ValueError(
+                        f'Expected {num_questions} questions, '
+                        f'but received {len(raw_questions)}.'
+                    )
+
+                validated_questions = []
+
+                for q in raw_questions:
+                    if not isinstance(q, dict):
+                        raise ValueError('Invalid question object.')
+
+                    question_text = q.get('questionText')
+                    options = q.get('options')
+                    answer = q.get('correctAnswer')
+
+                    if not isinstance(question_text, str) or not question_text.strip():
+                        raise ValueError('Question text is missing.')
+
+                    if (
+                        not isinstance(options, list)
+                        or len(options) != 4
+                        or not all(
+                            isinstance(option, str) and option.strip()
+                            for option in options
+                        )
+                        or len(set(options)) != 4
+                    ):
+                        raise ValueError('Each question needs four distinct valid options.')
+
+                    if answer not in options:
+                        raise ValueError(
+                            'Correct answer must match one of the options.'
+                        )
+
+                    validated_questions.append({
+                        'questionText': question_text.strip(),
+                        'questionType': 'MCQ',
+                        'options': options,
+                        'correctAnswer': answer,
+                        'marks': 5
+                    })
+
+                return Response({
+                    'success': True,
+                    'questions': validated_questions,
+                    'source': 'groq',
+                    'model': model_name,
+                    'course': course.course_title,
+                    'materials_used': len(material_sections)
+                })
+
+            except Exception as e:
+                print(
+                    f'[generate_exam] Groq failed on {model_name}: '
+                    f'{type(e).__name__}: {e}'
+                )
+                last_error = str(e)
+
+        return Response(
+            {
+                'success': False,
+                'error': 'AI question generation failed. Please try again.',
+                'details': last_error
+            },
+            status=status.HTTP_502_BAD_GATEWAY
+        )
 # ============================================================================
 # AI CHAT — Groq with conversation memory + reasoning-friendly system prompt
 # ============================================================================

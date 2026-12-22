@@ -18,7 +18,6 @@ import {
   GraduationCap,
   Mail,
   Phone,
-  Award,
   TrendingUp,
   AlertCircle,
   CheckCircle2,
@@ -30,9 +29,11 @@ import {
   Home,
   Trash2,
   Download,
+  Wallet,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { Toaster, toast } from "sonner";
+import { generateCsv, downloadCsv } from "../utils/csvExport";
 import {
   deriveRegistrarNotifications,
   getReadIds,
@@ -134,6 +135,7 @@ const [filterCgpaBand, setFilterCgpaBand] = useState<"all" | "high" | "mid" | "l
 // ── Bulk selection (NEW) ─────────────────────────────────────
 const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 const [bulkBusy, setBulkBusy] = useState(false);
+const [batchApproving, setBatchApproving] = useState<string | null>(null);
 const [studentsPerPage, setStudentsPerPage] = useState(10);
 const [jumpToPage, setJumpToPage] = useState("");
 const [editingStudent, setEditingStudent] = useState<User | null>(null);
@@ -149,7 +151,27 @@ const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
 
 // ── Create-student mode ──────────────────────────────────────
 const [isCreating, setIsCreating] = useState(false);
-  const [readIds, setReadIds] = useState<Set<string>>(getReadIds());
+const [createdStudentPassword, setCreatedStudentPassword] = useState<{ name: string; password: string } | null>(null);
+const [clearFeeHoldModal, setClearFeeHoldModal] = useState<{ selected: User[]; reason: string } | null>(null);
+const [regDeadlineDraft, setRegDeadlineDraft] = useState<string>("");
+const [regDeadlineEditing, setRegDeadlineEditing] = useState(false);
+const [notificationModalOpen, setNotificationModalOpen] = useState(false);
+
+// Refs for focus management
+const editModalRef = useRef<HTMLDivElement>(null);
+const editModalTitleId = useRef("edit-modal-title");
+const deleteModalRef = useRef<HTMLDivElement>(null);
+const deleteModalTitleId = useRef("delete-modal-title");
+const tempPasswordModalRef = useRef<HTMLDivElement>(null);
+const tempPasswordModalTitleId = useRef("temp-password-modal-title");
+const feeHoldModalRef = useRef<HTMLDivElement>(null);
+const feeHoldModalTitleId = useRef("fee-hold-modal-title");
+const notificationModalRef = useRef<HTMLDivElement>(null);
+const notificationModalTitleId = useRef("notification-modal-title");
+const editModalTriggerRef = useRef<HTMLButtonElement>(null);
+const deleteModalTriggerRef = useRef<HTMLButtonElement>(null);
+const notificationModalTriggerRef = useRef<HTMLButtonElement>(null);
+  const [readIds, setReadIds] = useState(() => getReadIds());
   const [newStudentDraft, setNewStudentDraft] = useState<Partial<User>>({
     fullName: "",
     email: "",
@@ -174,6 +196,162 @@ const [isCreating, setIsCreating] = useState(false);
       return () => clearTimeout(t);
     }
   }, [activeTab]);
+  // ── Prune selection when filters, search, or page size change ──
+  useEffect(() => {
+    pruneSelection();
+  }, [searchQuery, filterProgram, filterYear, filterFeeStatus, filterCgpaBand, studentsPerPage]);
+  // ── Prune selection after data loads ──
+  useEffect(() => {
+    if (!loading) {
+      pruneSelection();
+    }
+  }, [loading]);
+
+  // Compute editOpen for focus management dependency
+  const editOpen = !!editingStudent || isCreating;
+
+  // ── Escape key handling for Edit/Create modal ──
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && editOpen && !saving) {
+        setEditingStudent(null);
+        setIsCreating(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [editOpen, saving]);
+
+  // ── Focus management for Edit/Create modal ──
+  useEffect(() => {
+    let timeoutId: number | undefined;
+
+    if (editOpen) {
+      // Store the element that triggered the modal
+      const trigger = document.activeElement as HTMLElement;
+      if (trigger && trigger.tagName === "BUTTON") {
+        editModalTriggerRef.current = trigger;
+      }
+      // Focus first input after render
+      timeoutId = window.setTimeout(() => {
+        const firstInput = editModalRef.current?.querySelector<HTMLInputElement>('input:not([type="hidden"]):not([disabled]), select, textarea');
+        firstInput?.focus();
+      }, 0);
+    } else if (editModalTriggerRef.current) {
+      // Return focus to trigger element
+      editModalTriggerRef.current.focus();
+      editModalTriggerRef.current = null;
+    }
+
+    return () => {
+      if (timeoutId !== undefined) {
+        window.clearTimeout(timeoutId);
+      }
+    };
+  }, [editOpen]);
+
+  // ── Escape key handling for Delete modal ──
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && deletingStudent && !deleting) {
+        setDeletingStudent(null);
+        setDeleteConfirmText("");
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [deletingStudent, deleting]);
+
+  // ── Focus management for Delete modal ──
+  useEffect(() => {
+    if (deletingStudent) {
+      const trigger = document.activeElement as HTMLElement;
+      if (trigger && trigger.tagName === "BUTTON") {
+        deleteModalTriggerRef.current = trigger;
+      }
+      // Focus the DELETE confirmation input
+      setTimeout(() => {
+        const input = deleteModalRef.current?.querySelector<HTMLInputElement>('input[type="text"]');
+        input?.focus();
+      }, 0);
+    } else if (deleteModalTriggerRef.current) {
+      deleteModalTriggerRef.current.focus();
+      deleteModalTriggerRef.current = null;
+    }
+  }, [deletingStudent]);
+
+  // ── Escape key handling for Temp Password modal ──
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && createdStudentPassword) {
+        setCreatedStudentPassword(null);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [createdStudentPassword]);
+
+  // ── Focus management for Temp Password modal ──
+  useEffect(() => {
+    if (createdStudentPassword) {
+      setTimeout(() => {
+        const firstInput = tempPasswordModalRef.current?.querySelector<HTMLInputElement>('input:not([type="hidden"]):not([disabled]), select, textarea, button');
+        firstInput?.focus();
+      }, 0);
+    }
+  }, [createdStudentPassword]);
+
+  // ── Escape key handling for Fee Hold modal ──
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && clearFeeHoldModal) {
+        setClearFeeHoldModal(null);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [clearFeeHoldModal]);
+
+  // ── Focus management for Fee Hold modal ──
+  useEffect(() => {
+    if (clearFeeHoldModal) {
+      setTimeout(() => {
+        const firstInput = feeHoldModalRef.current?.querySelector<HTMLInputElement>('input:not([type="hidden"]):not([disabled]), select, textarea, button');
+        firstInput?.focus();
+      }, 0);
+    }
+  }, [clearFeeHoldModal]);
+
+  // ── Escape key handling for Notification modal ──
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && notificationModalOpen) {
+        setNotificationModalOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [notificationModalOpen]);
+
+  // ── Focus management for Notification modal ──
+  useEffect(() => {
+    if (notificationModalOpen) {
+      // Store the element that triggered the modal
+      const trigger = document.activeElement as HTMLElement;
+      if (trigger && trigger.tagName === "BUTTON") {
+        notificationModalTriggerRef.current = trigger;
+      }
+      setTimeout(() => {
+        const firstInput = notificationModalRef.current?.querySelector<HTMLInputElement>('input:not([type="hidden"]):not([disabled]), select, textarea, button');
+        firstInput?.focus();
+      }, 0);
+    } else if (notificationModalTriggerRef.current) {
+      // Return focus to trigger element
+      notificationModalTriggerRef.current.focus();
+      notificationModalTriggerRef.current = null;
+    }
+  }, [notificationModalOpen]);
+
 const loadData = async () => {
   setLoading(true);
   setLoadError(null);
@@ -217,8 +395,6 @@ const loadData = async () => {
         program: editingStudent.program || null,
         academic_year: editingStudent.academicYear ?? null,
         semester: editingStudent.semester ?? null,
-        cgpa: editingStudent.cgpa ?? null,
-        gpa: editingStudent.gpa ?? null,
         outstanding_fees: editingStudent.outstandingFees ?? 0,
         phone_number: editingStudent.phoneNumber || null,
       } as any);
@@ -269,32 +445,30 @@ const loadData = async () => {
     try {
       const numericId = String(deletingStudent.id).replace(/^U_/, "");
 
+      // Delete the student FIRST
       await CampusDatabase.deleteUser(numericId);
 
-      const auditLog = await CampusDatabase.addAuditLog(
-        user.id,
-        user.fullName,
-        "REGISTRAR",
-        "Delete Student Record",
-        "User",
-        deletingStudent.id,
-        `Deleted student: ${deletingStudent.fullName} (${deletingStudent.studentId || "no ID"})`
-      );
-
-      if (!auditLog) {
-        // Audit log failed - this is a critical compliance issue
-        toast.error("Student deleted but audit log failed - compliance issue!", {
-          id: tId,
-          description: `${deletingStudent.fullName} was deleted but the audit trail could not be recorded. Contact IT immediately.`,
-          duration: 15000,
-        });
-      } else {
-        toast.success("Student deleted", {
-          id: tId,
-          description: `${deletingStudent.fullName} has been removed. Audit log recorded.`,
-          duration: 4000,
-        });
+      // Then write audit log (non-fatal if it fails)
+      try {
+        await CampusDatabase.addAuditLog(
+          user.id,
+          user.fullName,
+          "REGISTRAR",
+          "Delete Student Record",
+          "User",
+          deletingStudent.id,
+          `Deleted student: ${deletingStudent.fullName} (${deletingStudent.studentId || "no ID"})`
+        );
+      } catch (auditErr) {
+        console.warn("Audit log failed (non-fatal):", auditErr);
+        // Don't block on audit log failure - deletion already succeeded
       }
+
+      toast.success("Student deleted", {
+        id: tId,
+        description: `${deletingStudent.fullName} has been removed.`,
+        duration: 4000,
+      });
 
       setDeletingStudent(null);
       setDeleteConfirmText("");
@@ -313,6 +487,94 @@ const loadData = async () => {
       });
     } finally {
       setDeleting(false);
+    }
+  };
+
+  // ── CLEAR FEE HOLD (bulk) ──────────────────────────────────────
+  const handleClearFeeHold = async () => {
+    if (!clearFeeHoldModal) return;
+    const { selected, reason } = clearFeeHoldModal;
+    if (!reason.trim()) {
+      toast.error("Reason is required");
+      return;
+    }
+
+    setClearFeeHoldModal(null);
+    setBulkBusy(true);
+    const tId = toast.loading(`Processing financial adjustments for ${selected.length} student${selected.length !== 1 ? "s" : ""}…`);
+    const prevSnapshot = students;
+    const failedStudents: string[] = [];
+    const successfulStudents: typeof selected = [];
+    try {
+      for (const s of selected) {
+        try {
+          const amount = s.outstandingFees ?? 0;
+          if (amount <= 0) continue;
+
+          // Use the atomic financial adjustment endpoint
+          const referenceNumber = `ADJ-${Date.now()}-${String(s.id).replace(/^U_/, '').padStart(6, '0')}`;
+          const receiptNumber = `RCP-${referenceNumber}`;
+          await CampusDatabase.createFinancialAdjustment({
+            student_id: String(s.id).replace(/^U_/, ''),
+            amount: amount,
+            reference_number: referenceNumber,
+            receipt_number: receiptNumber,
+            description: `Bulk financial adjustment for ${s.fullName || s.username} (${amount} ETB). Reason: ${reason}`,
+          });
+
+          successfulStudents.push(s);
+        } catch (err: any) {
+          console.error(`Failed to clear fees for student ${s.id}:`, err);
+          failedStudents.push(s.fullName || s.username || s.id);
+        }
+      }
+
+      // Update local state for successful students
+      setStudents((prev) =>
+        prev.map((s) =>
+          successfulStudents.some((ss) => ss.id === s.id)
+            ? { ...s, outstandingFees: 0 }
+            : s
+        )
+      );
+
+      // Audit log is now created by the backend
+
+      if (successfulStudents.length > 0) {
+        toast.success("Fees cleared via financial adjustments", {
+          id: tId,
+          description: `${successfulStudents.length} student${successfulStudents.length !== 1 ? "s" : ""} updated. ${failedStudents.length > 0 ? `${failedStudents.length} failed.` : ''}`,
+          duration: 5000,
+        });
+      } else if (failedStudents.length > 0) {
+        // All failed - dismiss loading toast with error
+        toast.error("All fee adjustments failed", {
+          id: tId,
+          description: failedStudents.join(', '),
+          duration: 8000,
+        });
+      } else {
+        // Should not happen, but dismiss loading toast
+        toast.dismiss(tId);
+      }
+
+      if (failedStudents.length > 0 && successfulStudents.length > 0) {
+        toast.error(`${failedStudents.length} student${failedStudents.length !== 1 ? "s" : ""} failed`, {
+          description: failedStudents.join(', '),
+          duration: 8000,
+        });
+      }
+
+      setSelectedIds(new Set());
+    } catch (error: any) {
+      setStudents(prevSnapshot);
+      toast.error("Bulk clear failed", {
+        id: tId,
+        description: error?.message || "Unknown error",
+        duration: 8000,
+      });
+    } finally {
+      setBulkBusy(false);
     }
   };
 
@@ -363,6 +625,7 @@ const loadData = async () => {
         program: newStudentDraft.program || null,
         academic_year: newStudentDraft.academicYear ?? null,
         semester: newStudentDraft.semester ?? null,
+        cgpa: newStudentDraft.cgpa ?? null,
         outstanding_fees: newStudentDraft.outstandingFees ?? 0,
         phone_number: newStudentDraft.phoneNumber || null,
       } as any);
@@ -379,9 +642,12 @@ const loadData = async () => {
 
       toast.success("Student created", {
         id: tId,
-        description: `${fullName} · Temp password: ${tempPassword}`,
-        duration: 8000,
+        description: `${fullName} added successfully.`,
+        duration: 4000,
       });
+
+      // Show modal with temporary password
+      setCreatedStudentPassword({ name: fullName, password: tempPassword });
 
       // Reset + close + refresh
       setNewStudentDraft({
@@ -419,12 +685,6 @@ const loadData = async () => {
   };
 
   const handleApproveGrade = async (gradeId: string) => {
-    const prevSnapshot = grades;
-    setGrades((prev) =>
-      prev.map((g) =>
-        g.id === gradeId ? { ...g, status: "APPROVED" as Grade["status"] } : g
-      )
-    );
     const tId = toast.loading("Approving grade…");
 
     try {
@@ -440,15 +700,20 @@ const loadData = async () => {
         )
       );
 
-      await CampusDatabase.addAuditLog(
-        user.id,
-        user.fullName,
-        "REGISTRAR",
-        "Approve Semester Grade",
-        "Grade",
-        gradeId,
-        "Officially approved student score to be stamped on transcripts."
-      );
+      // Audit log is non-fatal - don't block on it
+      try {
+        await CampusDatabase.addAuditLog(
+          user.id,
+          user.fullName,
+          "REGISTRAR",
+          "Approve Semester Grade",
+          "Grade",
+          gradeId,
+          "Officially approved student score to be stamped on transcripts."
+        );
+      } catch (auditErr) {
+        console.warn("Audit log failed (non-fatal):", auditErr);
+      }
 
       toast.success("Grade approved", {
         id: tId,
@@ -456,7 +721,6 @@ const loadData = async () => {
         duration: 4000,
       });
     } catch (error: any) {
-      setGrades(prevSnapshot);
       const detail = error?.response?.data
         ? JSON.stringify(error.response.data)
         : error?.message || "Unknown error";
@@ -468,12 +732,6 @@ const loadData = async () => {
     }
   };
   const handleRejectGrade = async (gradeId: string) => {
-    const prevSnapshot = grades;
-    setGrades((prev) =>
-      prev.map((g) =>
-        g.id === gradeId ? { ...g, status: "RETURNED" as Grade["status"] } : g
-      )
-    );
     const tId = toast.loading("Returning to instructor…");
 
     try {
@@ -489,15 +747,20 @@ const loadData = async () => {
         )
       );
 
-      await CampusDatabase.addAuditLog(
-        user.id,
-        user.fullName,
-        "REGISTRAR",
-        "Reject Semester Grade",
-        "Grade",
-        gradeId,
-        "Returned grades to subject instructor for revision."
-      );
+      // Audit log is non-fatal - don't block on it
+      try {
+        await CampusDatabase.addAuditLog(
+          user.id,
+          user.fullName,
+          "REGISTRAR",
+          "Reject Semester Grade",
+          "Grade",
+          gradeId,
+          "Returned grades to subject instructor for revision."
+        );
+      } catch (auditErr) {
+        console.warn("Audit log failed (non-fatal):", auditErr);
+      }
 
       toast.success("Returned to instructor", {
         id: tId,
@@ -505,7 +768,6 @@ const loadData = async () => {
         duration: 4000,
       });
     } catch (error: any) {
-      setGrades(prevSnapshot);
       const detail = error?.response?.data
         ? JSON.stringify(error.response.data)
         : error?.message || "Unknown error";
@@ -541,16 +803,29 @@ const filteredStudents = Array.isArray(students)
 
       // ── CGPA band filter (NEW) ──────────────────────────────
       if (filterCgpaBand !== "all") {
-        const cgpa = st.cgpa ?? 0;
+        const cgpa = st.cgpa;
+        if (cgpa == null) return false; // Exclude students with no CGPA from all bands
         if (filterCgpaBand === "high" && cgpa < 3.5) return false;
         if (filterCgpaBand === "mid" && (cgpa < 3.0 || cgpa >= 3.5)) return false;
-       if (filterCgpaBand === "low" && (cgpa < 2.0 || cgpa >= 3.0)) return false;
+        if (filterCgpaBand === "low" && (cgpa < 2.0 || cgpa >= 3.0)) return false;
         if (filterCgpaBand === "risk" && cgpa >= 2.0) return false;
       }
 
       return true;
     })
   : [];
+
+// ── Prune selectedIds to only those visible in filteredStudents ───────────
+const pruneSelection = () => {
+  const filteredIds = new Set(filteredStudents.map((s) => s.id));
+  setSelectedIds((prev) => {
+    const next = new Set(prev);
+    for (const id of prev) {
+      if (!filteredIds.has(id)) next.delete(id);
+    }
+    return next;
+  });
+};
   // ── Pagination ───────────────────────────────────────────────
   const totalPages = Math.ceil(filteredStudents.length / studentsPerPage);
 
@@ -636,65 +911,72 @@ const filteredStudents = Array.isArray(students)
     );
     if (target.length === 0) return;
 
+    setBatchApproving(courseCode);
     const tId = toast.loading(
       `Approving ${target.length} grade${target.length !== 1 ? "s" : ""}…`
     );
-    const prevSnapshot = grades;
 
-    // optimistic: flip all of them
-    setGrades((prev) =>
-      prev.map((g) =>
-        g.courseCode === courseCode && g.status === "SUBMITTED"
-          ? { ...g, status: "APPROVED" as Grade["status"] }
-          : g
-      )
+    const results = await Promise.allSettled(
+      target.map((g) => CampusDatabase.updateGrade(g.id, { status: "APPROVED" }))
     );
 
-    const successfulIds: string[] = [];
-    try {
-      for (const g of target) {
-        try {
-          await CampusDatabase.updateGrade(g.id, { status: "APPROVED" });
-          successfulIds.push(g.id);
-        } catch (err) {
-          console.error(`Failed to approve grade ${g.id}:`, err);
-          throw err;
-        }
+    const successful: string[] = [];
+    const failed: { id: string; name: string; error: any }[] = [];
+
+    results.forEach((result, idx) => {
+      const grade = target[idx];
+      if (result.status === "fulfilled") {
+        successful.push(grade.id);
+        // Update local state with backend response
+        setGrades((prev) =>
+          prev.map((g) =>
+            g.id === grade.id
+              ? { ...g, status: (result.value?.status ?? "APPROVED") as Grade["status"] }
+              : g
+          )
+        );
+      } else {
+        failed.push({ id: grade.id, name: grade.studentName || grade.id, error: result.reason });
       }
-      await CampusDatabase.addAuditLog(
-        user.id,
-        user.fullName,
-        "REGISTRAR",
-        "Batch Approve Grades",
-        "Grade",
-        courseCode,
-        `Batch-approved ${target.length} grade(s) for course ${courseCode}.`
-      );
+    });
+
+    // Audit log is non-fatal - don't block on it
+    if (successful.length > 0) {
+      try {
+        await CampusDatabase.addAuditLog(
+          user.id,
+          user.fullName,
+          "REGISTRAR",
+          "Batch Approve Grades",
+          "Grade",
+          courseCode,
+          `Batch-approved ${successful.length} grade(s) for course ${courseCode}. ${failed.length > 0 ? `${failed.length} failed.` : ""}`
+        );
+      } catch (auditErr) {
+        console.warn("Audit log failed (non-fatal):", auditErr);
+      }
+    }
+
+    if (successful.length > 0 && failed.length === 0) {
       toast.success("Grades approved", {
         id: tId,
-        description: `${target.length} grade${target.length !== 1 ? "s" : ""} in ${courseCode} posted to transcripts.`,
+        description: `${successful.length} grade${successful.length !== 1 ? "s" : ""} in ${courseCode} posted to transcripts.`,
         duration: 4000,
       });
-    } catch (error: any) {
-      if (successfulIds.length > 0) {
-        try {
-          for (const id of successfulIds) {
-            await CampusDatabase.updateGrade(id, { status: "SUBMITTED" });
-          }
-        } catch (rollbackErr) {
-          console.error("Rollback failed:", rollbackErr);
-        }
-      }
-      setGrades(prevSnapshot);
-      const detail = error?.response?.data
-        ? JSON.stringify(error.response.data)
-        : error?.message || "Unknown error";
+    } else if (successful.length > 0 && failed.length > 0) {
+      toast.success(`${successful.length} approved, ${failed.length} failed`, {
+        id: tId,
+        description: `Approved: ${successful.length}. Failed: ${failed.map((f) => f.name).join(", ")}`,
+        duration: 8000,
+      });
+    } else {
       toast.error("Batch approval failed", {
         id: tId,
-        description: detail,
+        description: failed.map((f) => `${f.name}: ${f.error?.message || "Unknown error"}`).join("; "),
         duration: 8000,
       });
     }
+    setBatchApproving(null);
   };
 const navItems = [
   { id: "overview", label: "Command Center", shortLabel: "Home", Icon: Home },
@@ -944,12 +1226,12 @@ const navItems = [
 
           {/* ============ STUDENT RECORDS TAB ============ */}
           {activeTab === "records" && (
-  <motion.div
-    initial={{ opacity: 0, y: 15 }}
-    animate={{ opacity: 1, y: 0 }}
-    transition={{ duration: 0.35 }}
-    className="space-y-6"
-  >
+            <motion.div
+              initial={{ opacity: 0, y: 15 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.35 }}
+              className="space-y-6"
+            >
     {/* NEW — error banner */}
     {loadError && (
       <div className="bg-red-50 border border-red-200 rounded-xl px-4 py-3 flex items-center gap-2">
@@ -1547,29 +1829,29 @@ const navItems = [
                         <div className="flex items-center gap-1">
                           <button
                             onClick={() => handlePageChange(1)}
-                            disabled={currentPage === 1}
+                            disabled={safeCurrentPage === 1}
                             title="First page"
                             className="w-7 h-7 rounded-md text-xs font-semibold text-slate-600 hover:bg-slate-200 disabled:opacity-40 disabled:cursor-not-allowed transition"
                           >
                             «
                           </button>
                           <button
-                            onClick={() => handlePageChange(currentPage - 1)}
-                            disabled={currentPage === 1}
+                            onClick={() => handlePageChange(safeCurrentPage - 1)}
+                            disabled={safeCurrentPage === 1}
                             className="px-2.5 py-1.5 rounded-md text-xs font-semibold text-slate-600 hover:bg-slate-200 disabled:opacity-50 disabled:cursor-not-allowed transition"
                           >
                             Previous
                           </button>
                           <button
-                            onClick={() => handlePageChange(currentPage + 1)}
-                            disabled={currentPage === totalPages}
+                            onClick={() => handlePageChange(safeCurrentPage + 1)}
+                            disabled={safeCurrentPage === totalPages}
                             className="px-2.5 py-1.5 rounded-md text-xs font-semibold text-slate-600 hover:bg-slate-200 disabled:opacity-50 disabled:cursor-not-allowed transition"
                           >
                             Next
                           </button>
                           <button
                             onClick={() => handlePageChange(totalPages)}
-                            disabled={currentPage === totalPages}
+                            disabled={safeCurrentPage === totalPages}
                             title="Last page"
                             className="w-7 h-7 rounded-md text-xs font-semibold text-slate-600 hover:bg-slate-200 disabled:opacity-40 disabled:cursor-not-allowed transition"
                           >
@@ -1588,7 +1870,7 @@ const navItems = [
                   <div className="bg-slate-900 text-white rounded-2xl shadow-[0_20px_50px_-12px_rgba(0,0,0,0.4)] px-4 py-3 flex flex-wrap items-center gap-2">
                     <div className="flex items-center gap-2 shrink-0">
                       <span className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-amber-400 text-slate-900 font-bold text-sm">
-                        {selectedIds.size}
+                        {filteredStudents.filter((s) => selectedIds.has(s.id)).length}
                       </span>
                       <span className="text-sm font-medium">selected</span>
                     </div>
@@ -1600,7 +1882,7 @@ const navItems = [
                       <button
                         type="button"
                         onClick={() => {
-                          const selected = students.filter((s) => selectedIds.has(s.id));
+                          const selected = filteredStudents.filter((s) => selectedIds.has(s.id));
                           if (selected.length === 0) return;
                           const headers = [
                             "Student ID", "Full Name", "Username", "Email", "Phone",
@@ -1618,124 +1900,46 @@ const navItems = [
                             s.cgpa != null ? s.cgpa.toFixed(2) : "",
                             String(s.outstandingFees ?? 0),
                           ]);
-                          const csv = [headers, ...rows]
-                            .map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(","))
-                            .join("\n");
-                          const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
-                          const url = URL.createObjectURL(blob);
-                          const a = document.createElement("a");
-                          a.href = url;
-                          a.download = `students-selected-${new Date().toISOString().slice(0, 10)}.csv`;
-                          document.body.appendChild(a);
-                          a.click();
-                          document.body.removeChild(a);
-                          URL.revokeObjectURL(url);
+                          const csv = generateCsv(headers, rows, (r) => r);
+                          downloadCsv(csv, `students-selected-${new Date().toISOString().slice(0, 10)}.csv`);
                           toast.success(`Exported ${selected.length} student${selected.length !== 1 ? "s" : ""} to CSV`);
                         }}
                         disabled={bulkBusy}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold transition disabled:opacity-50"
                       >
-                        📥 Export CSV
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Export CSV</span>
                       </button>
 
                       {/* Clear fee hold */}
                       <button
                         type="button"
-                        onClick={async () => {
-                          const selected = students.filter(
+                        onClick={() => {
+                          const selected = filteredStudents.filter(
                             (s) => selectedIds.has(s.id) && (s.outstandingFees ?? 0) > 0
                           );
                           if (selected.length === 0) {
                             toast.info("No selected students have outstanding fees");
                             return;
                           }
-                          if (!confirm(`Clear outstanding fees for ${selected.length} student${selected.length !== 1 ? "s" : ""}? This will create financial adjustment records.`)) return;
-                          setBulkBusy(true);
-                          const tId = toast.loading(`Processing financial adjustments for ${selected.length} student${selected.length !== 1 ? "s" : ""}…`);
-                          const prevSnapshot = students;
-                          const failedStudents: string[] = [];
-                          const successfulStudents: typeof selected = [];
-                          try {
-                            for (const s of selected) {
-                              try {
-                                const amount = s.outstandingFees ?? 0;
-                                if (amount <= 0) continue;
-
-                                // Use the atomic financial adjustment endpoint
-                                const referenceNumber = `ADJ-${Date.now()}-${String(s.id).replace(/^U_/, '').padStart(6, '0')}`;
-                                const receiptNumber = `RCP-${referenceNumber}`;
-                                await CampusDatabase.createFinancialAdjustment({
-                                  student_id: String(s.id).replace(/^U_/, ''),
-                                  amount: amount,
-                                  reference_number: referenceNumber,
-                                  receipt_number: receiptNumber,
-                                  description: `Bulk financial adjustment for ${s.fullName || s.username} (${amount} ETB)`,
-                                });
-
-                                successfulStudents.push(s);
-                              } catch (err: any) {
-                                console.error(`Failed to clear fees for student ${s.id}:`, err);
-                                failedStudents.push(s.fullName || s.username || s.id);
-                              }
-                            }
-
-                            // Update local state for successful students
-                            setStudents((prev) =>
-                              prev.map((s) =>
-                                successfulStudents.some((ss) => ss.id === s.id)
-                                  ? { ...s, outstandingFees: 0 }
-                                  : s
-                              )
-                            );
-
-                            // Audit log is now created by the backend
-
-                            if (successfulStudents.length > 0) {
-                              toast.success("Fees cleared via financial adjustments", {
-                                id: tId,
-                                description: `${successfulStudents.length} student${successfulStudents.length !== 1 ? "s" : ""} updated. ${failedStudents.length > 0 ? `${failedStudents.length} failed.` : ''}`,
-                                duration: 5000,
-                              });
-                            }
-
-                            if (failedStudents.length > 0) {
-                              toast.error(`${failedStudents.length} student${failedStudents.length !== 1 ? "s" : ""} failed`, {
-                                description: failedStudents.join(', '),
-                                duration: 8000,
-                              });
-                            }
-
-                            setSelectedIds(new Set());
-                          } catch (error: any) {
-                            setStudents(prevSnapshot);
-                            toast.error("Bulk clear failed", {
-                              id: tId,
-                              description: error?.message || "Unknown error",
-                              duration: 8000,
-                            });
-                          } finally {
-                            setBulkBusy(false);
-                          }
+                          setClearFeeHoldModal({ selected, reason: "" });
                         }}
                         disabled={bulkBusy}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold transition disabled:opacity-50"
                       >
-                        💰 Clear fee hold
+                        <Wallet className="w-3.5 h-3.5" />
+                        <span>Clear fee hold</span>
                       </button>
 
                       {/* Notify */}
                       <button
                         type="button"
-                        onClick={() => {
-                          toast.success(`Notification queued for ${selectedIds.size} student${selectedIds.size !== 1 ? "s" : ""}`, {
-                            description: "Will be delivered via email in a future release.",
-                            duration: 5000,
-                          });
-                        }}
-                        disabled={bulkBusy}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold transition disabled:opacity-50"
+                        disabled={true}
+                        title="Coming soon"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold transition opacity-50 cursor-not-allowed"
                       >
-                        📧 Notify
+                        <Mail className="w-3.5 h-3.5" />
+                        <span>Notify</span>
                       </button>
 
                       <button
@@ -1744,7 +1948,8 @@ const navItems = [
                         disabled={bulkBusy}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-xs font-semibold transition disabled:opacity-50"
                       >
-                        ✕ Clear
+                        <X className="w-3.5 h-3.5" />
+                        <span>Clear</span>
                       </button>
                     </div>
                   </div>
@@ -1768,6 +1973,10 @@ const navItems = [
                       className="fixed inset-0 bg-slate-950/50 backdrop-blur-sm"
                     />
                     <motion.div
+                      ref={editModalRef}
+                      role="dialog"
+                      aria-modal="true"
+                      aria-labelledby={editModalTitleId.current}
                       initial={{ opacity: 0, scale: 0.96, y: 12 }}
                       animate={{ opacity: 1, scale: 1, y: 0 }}
                       exit={{ opacity: 0, scale: 0.96, y: 12 }}
@@ -1794,7 +2003,7 @@ const navItems = [
                               </div>
                             )}
                             <div className="min-w-0">
-                              <h3 className="font-display text-xl text-slate-900 leading-tight truncate">
+                              <h3 id={editModalTitleId.current} className="font-display text-xl text-slate-900 leading-tight truncate">
                                 {isCreating
                                   ? "Create Student Record"
                                   : editingStudent?.fullName || "Unnamed Student"}
@@ -1932,13 +2141,25 @@ const navItems = [
                                 step="0.01"
                                 min={0}
                                 max={4}
-                                className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-sm text-slate-900 font-mono placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/5 focus:border-slate-900 transition"
+                                className={`w-full border border-slate-200 rounded-lg px-3 py-2 text-sm font-mono placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/5 focus:border-slate-900 transition ${
+                                  isCreating
+                                    ? "bg-white text-slate-900"
+                                    : "bg-slate-50 text-slate-500 cursor-not-allowed"
+                                }`}
                                 value={current.cgpa ?? ""}
                                 onChange={(e) =>
-                                  setCurrent({ cgpa: parseFloat(e.target.value) || undefined })
+                                  isCreating
+                                    ? setCurrent({ cgpa: parseFloat(e.target.value) || undefined })
+                                    : undefined
                                 }
                                 placeholder="3.50"
+                                readOnly={!isCreating}
                               />
+                              {!isCreating && (
+                                <p className="text-[11px] text-slate-400 mt-1.5">
+                                  CGPA is calculated automatically and cannot be edited.
+                                </p>
+                              )}
                             </div>
                           </div>
                         </section>
@@ -2097,6 +2318,10 @@ const navItems = [
                       className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm"
                     />
                     <motion.div
+                      ref={deleteModalRef}
+                      role="dialog"
+                      aria-modal="true"
+                      aria-labelledby={deleteModalTitleId.current}
                       initial={{ opacity: 0, scale: 0.96, y: 12 }}
                       animate={{ opacity: 1, scale: 1, y: 0 }}
                       exit={{ opacity: 0, scale: 0.96, y: 12 }}
@@ -2109,7 +2334,7 @@ const navItems = [
                           <Trash2 className="w-5 h-5 text-red-600" />
                         </div>
                         <div className="min-w-0 flex-1">
-                          <h3 className="font-display text-lg text-slate-900 leading-tight">
+                          <h3 id={deleteModalTitleId.current} className="font-display text-lg text-slate-900 leading-tight">
                             Delete student record?
                           </h3>
                           <p className="text-xs text-slate-500 mt-1">
@@ -2179,6 +2404,190 @@ const navItems = [
                             <>
                               <Trash2 className="w-3.5 h-3.5" />
                               <span>Delete permanently</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </motion.div>
+                  </div>
+                )}
+              </AnimatePresence>
+
+              {/* ============ TEMP PASSWORD MODAL ============ */}
+              <AnimatePresence>
+                {createdStudentPassword && (
+                  <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+                    <motion.div
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      exit={{ opacity: 0 }}
+                      transition={{ duration: 0.2 }}
+                      className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm"
+                    />
+                    <motion.div
+                      ref={tempPasswordModalRef}
+                      role="dialog"
+                      aria-modal="true"
+                      aria-labelledby={tempPasswordModalTitleId.current}
+                      initial={{ opacity: 0, scale: 0.96, y: 12 }}
+                      animate={{ opacity: 1, scale: 1, y: 0 }}
+                      exit={{ opacity: 0, scale: 0.96, y: 12 }}
+                      transition={{ type: "spring", damping: 28, stiffness: 320, mass: 0.8 }}
+                      className="relative bg-white w-full max-w-md rounded-2xl shadow-[0_24px_64px_-12px_rgba(15,23,42,0.25)] overflow-hidden"
+                    >
+                      {/* Header */}
+                      <div className="px-6 py-5 border-b border-slate-200 flex items-start gap-4">
+                        <div className="w-12 h-12 rounded-full bg-emerald-50 flex items-center justify-center shrink-0">
+                          <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <h3 id={tempPasswordModalTitleId.current} className="font-display text-lg text-slate-900 leading-tight">
+                            Student Created Successfully
+                          </h3>
+                          <p className="text-xs text-slate-500 mt-1">
+                            Temporary login credentials generated
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Body */}
+                      <div className="px-6 py-5 space-y-4">
+                        <div className="bg-emerald-50 border border-emerald-100 rounded-lg px-4 py-3">
+                          <p className="text-sm text-emerald-900 font-medium truncate">
+                            {createdStudentPassword.name}
+                          </p>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                            Temporary Password
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              readOnly
+                              value={createdStudentPassword.password}
+                              className="flex-1 bg-white border border-slate-200 rounded-lg px-3 py-2 text-sm text-slate-900 font-mono placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard.writeText(createdStudentPassword.password);
+                                toast.success("Copied to clipboard");
+                              }}
+                              className="px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition shrink-0"
+                            >
+                              Copy
+                            </button>
+                          </div>
+                          <p className="text-[11px] text-slate-400 mt-1.5">
+                            Share this with the student. They must change it on first login.
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Footer */}
+                      <div className="px-6 py-4 border-t border-slate-200 bg-[#FAFAF9] flex items-center justify-end gap-2">
+                        <button
+                          onClick={() => setCreatedStudentPassword(null)}
+                          className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold active:scale-[0.98] transition"
+                        >
+                          Done
+                        </button>
+                      </div>
+                    </motion.div>
+                  </div>
+                )}
+              </AnimatePresence>
+
+              {/* ============ CLEAR FEE HOLD MODAL ============ */}
+              <AnimatePresence>
+                {clearFeeHoldModal && (
+                  <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+                    <motion.div
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      exit={{ opacity: 0 }}
+                      transition={{ duration: 0.2 }}
+                      className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm"
+                    />
+                    <motion.div
+                      ref={feeHoldModalRef}
+                      role="dialog"
+                      aria-modal="true"
+                      aria-labelledby={feeHoldModalTitleId.current}
+                      initial={{ opacity: 0, scale: 0.96, y: 12 }}
+                      animate={{ opacity: 1, scale: 1, y: 0 }}
+                      exit={{ opacity: 0, scale: 0.96, y: 12 }}
+                      transition={{ type: "spring", damping: 28, stiffness: 320, mass: 0.8 }}
+                      className="relative bg-white w-full max-w-md rounded-2xl shadow-[0_24px_64px_-12px_rgba(15,23,42,0.25)] overflow-hidden"
+                    >
+                      {/* Header */}
+                      <div className="px-6 py-5 border-b border-slate-200 flex items-start gap-4">
+                        <div className="w-12 h-12 rounded-full bg-amber-50 flex items-center justify-center shrink-0">
+                          <AlertCircle className="w-5 h-5 text-amber-600" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <h3 id={feeHoldModalTitleId.current} className="font-display text-lg text-slate-900 leading-tight">
+                            Clear Fee Hold
+                          </h3>
+                          <p className="text-xs text-slate-500 mt-1">
+                            {clearFeeHoldModal.selected.length} student{clearFeeHoldModal.selected.length !== 1 ? "s" : ""} selected
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Body */}
+                      <div className="px-6 py-5 space-y-4">
+                        <div className="bg-amber-50 border border-amber-100 rounded-lg px-4 py-3 max-h-40 overflow-y-auto">
+                          <ul className="space-y-1 text-sm">
+                            {clearFeeHoldModal.selected.map((s) => (
+                              <li key={s.id} className="flex items-center gap-2">
+                                <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                                <span className="font-medium text-slate-900">{s.fullName || s.username}</span>
+                                <span className="text-xs font-mono text-slate-500 ml-auto">{s.outstandingFees?.toLocaleString()} ETB</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                            Reason (required)
+                          </label>
+                          <textarea
+                            value={clearFeeHoldModal.reason}
+                            onChange={(e) => setClearFeeHoldModal((prev) => prev ? { ...prev, reason: e.target.value } : null)}
+                            placeholder="Enter reason for fee adjustment..."
+                            rows={3}
+                            className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Footer */}
+                      <div className="px-6 py-4 border-t border-slate-200 bg-[#FAFAF9] flex items-center justify-end gap-2">
+                        <button
+                          onClick={() => setClearFeeHoldModal(null)}
+                          disabled={bulkBusy}
+                          className="px-4 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-white hover:border-slate-200 border border-transparent transition disabled:opacity-50"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          onClick={handleClearFeeHold}
+                          disabled={bulkBusy || !clearFeeHoldModal.reason.trim()}
+                          className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-sm font-semibold active:scale-[0.98] transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+                        >
+                          {bulkBusy ? (
+                            <>
+                              <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                              <span>Processing…</span>
+                            </>
+                          ) : (
+                            <>
+                              <AlertCircle className="w-3.5 h-3.5" />
+                              <span>Clear fee hold</span>
                             </>
                           )}
                         </button>
@@ -2290,7 +2699,6 @@ const navItems = [
                       g.status,
                       g.comments ?? '',
                     ]);
-                    const { generateCsv, downloadCsv } = require('../utils/csvExport');
                     const csv = generateCsv(headers, rows, (r) => r);
                     downloadCsv(csv, `grades-export-${new Date().toISOString().slice(0, 10)}.csv`);
                     toast.success(`Exported ${grades.length} grade records to CSV`);
@@ -2346,10 +2754,11 @@ const navItems = [
                       {group.pending > 0 && (
                         <button
                           onClick={() => handleBatchApprove(group.code)}
-                          className="self-start sm:self-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition"
+                          disabled={batchApproving === group.code}
+                          className="self-start sm:self-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>Approve all {group.pending}</span>
+                          <span>{batchApproving === group.code ? "Approving…" : `Approve all ${group.pending}`}</span>
                         </button>
                       )}
                     </div>
@@ -2496,14 +2905,12 @@ const navItems = [
                     if (s.semesterDates?.start) rows.push(["Semester Start", s.semesterDates.start, "Semester begins"]);
                     if (s.semesterDates?.end) rows.push(["Semester End", s.semesterDates.end, "Semester ends"]);
                     if (s.registrationDeadline) rows.push(["Registration Deadline", s.registrationDeadline, "Add/drop deadline"]);
-                    if (s.addDropDeadline) rows.push(["Add/Drop Deadline", s.addDropDeadline, "Course add/drop deadline"]);
-                    if (s.gradeSubmissionDeadline) rows.push(["Grade Submission Deadline", s.gradeSubmissionDeadline, "Instructor grade submission deadline"]);
-                    if (s.examPeriodStart) rows.push(["Exam Period Start", s.examPeriodStart, "Final exams begin"]);
+                    if (s.examPeriod?.start) rows.push(["Exam Period Start", s.examPeriod.start, "Exams begin"]);
+                    if (s.examPeriod?.end) rows.push(["Exam Period End", s.examPeriod.end, "Exams end"]);
                     if (rows.length === 0) {
                       toast.info("No calendar milestones to export");
                       return;
                     }
-                    const { generateCsv, downloadCsv } = require('../utils/csvExport');
                     const csv = generateCsv(headers, rows, (r) => r);
                     downloadCsv(csv, `calendar-export-${new Date().toISOString().slice(0, 10)}.csv`);
                     toast.success(`Exported ${rows.length} calendar milestones to CSV`);
@@ -2532,37 +2939,26 @@ const navItems = [
               ) : (
                 (() => {
                   // ── Build the timeline from settings ──
-                  const s: any = settings;
-                  const startRaw = s.semester_start;
-                  const endRaw = s.semester_end;
-                  const regRaw =
-                    s.registration_deadline ?? s.registrationDeadline;
+                  const s = settings!;
+                  const startRaw = s.semesterDates?.start;
+                  const endRaw = s.semesterDates?.end;
+                  const regRaw = s.registrationDeadline;
+                  const examStartRaw = s.examPeriod?.start;
+                  const examEndRaw = s.examPeriod?.end;
 
                   const startDate = startRaw ? new Date(startRaw) : null;
                   const endDate = endRaw ? new Date(endRaw) : null;
                   const regDate = regRaw ? new Date(regRaw) : null;
+                  const examStartDate = examStartRaw ? new Date(examStartRaw) : null;
+                  const examEndDate = examEndRaw ? new Date(examEndRaw) : null;
 
                   const now = new Date();
 
-                  // mid-exam = start + 50% of semester
-                  const midDate =
-                    startDate && endDate
-                      ? new Date(
-                          startDate.getTime() +
-                            (endDate.getTime() - startDate.getTime()) * 0.5
-                        )
-                      : null;
-
-                  // finals = last 3 weeks before end
-                  const finalsDate = endDate
-                    ? new Date(endDate.getTime() - 21 * 24 * 60 * 60 * 1000)
-                    : null;
-
                   const milestones = [
                     { label: "Semester Start", date: startDate, key: "start" },
-                    { label: "Add/Drop Deadline", date: regDate, key: "reg" },
-                    { label: "Mid-Exam Period", date: midDate, key: "mid" },
-                    { label: "Final Exams Begin", date: finalsDate, key: "finals" },
+                    { label: "Registration Deadline", date: regDate, key: "reg" },
+                    { label: "Exam Period Start", date: examStartDate, key: "examStart" },
+                    { label: "Exam Period End", date: examEndDate, key: "examEnd" },
                     { label: "Semester End", date: endDate, key: "end" },
                   ].filter((m) => m.date !== null) as {
                     label: string;
@@ -2697,39 +3093,100 @@ const navItems = [
                           <h4 className="text-[10px] font-mono uppercase tracking-[0.15em] text-slate-500 font-semibold mb-3">
                             Add/Drop Deadline
                           </h4>
-                          <input
-                            type="date"
-                            className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/5 focus:border-slate-900 transition"
-                            value={regRaw?.slice(0, 10) ?? ""}
-                            onChange={async (e) => {
-                              const newDeadline = e.target.value;
-                              const settingsId = s.id ?? s.settings_id ?? 1;
-                              const tId = toast.loading("Updating calendar…");
-                              try {
-                                const updated: any = await (
-                                  CampusDatabase as any
-                                ).updateSettings(String(settingsId), {
-                                  registration_deadline: newDeadline,
-                                });
-                                setSettings(updated ?? settings);
-                                toast.success("Calendar updated", {
-                                  id: tId,
-                                  description: `Registration deadline set to ${newDeadline || "—"}.`,
-                                  duration: 4000,
-                                });
-                              } catch (err: any) {
-                                const detail =
-                                  err?.message ||
-                                  JSON.stringify(err?.response?.data) ||
-                                  "Unknown error";
-                                toast.error("Couldn't update calendar", {
-                                  id: tId,
-                                  description: detail,
-                                  duration: 8000,
-                                });
-                              }
-                            }}
-                          />
+                          {regDeadlineEditing ? (
+                            <div className="space-y-2">
+                              <input
+                                type="date"
+                                className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/5 focus:border-slate-900 transition"
+                                value={regDeadlineDraft}
+                                onChange={(e) => setRegDeadlineDraft(e.target.value)}
+                              />
+                              <div className="flex items-center justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setRegDeadlineDraft(regRaw?.slice(0, 10) ?? "");
+                                    setRegDeadlineEditing(false);
+                                  }}
+                                  className="px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:bg-slate-100 transition"
+                                >
+                                  Cancel
+                                </button>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const newDeadline = regDeadlineDraft;
+                                      // Validate: must not be empty
+                                      if (!newDeadline || newDeadline.trim() === "") {
+                                        toast.error("Deadline is required");
+                                        return;
+                                      }
+                                      // Validate: must be within semester dates
+                                      if (startDate && newDeadline && new Date(newDeadline) < startDate) {
+                                        toast.error("Deadline cannot be before semester start");
+                                        return;
+                                      }
+                                      if (endDate && newDeadline && new Date(newDeadline) > endDate) {
+                                        toast.error("Deadline cannot be after semester end");
+                                        return;
+                                      }
+                                      const settingsId = s.id ?? s.settings_id ?? 1;
+                                      const tId = toast.loading("Updating calendar…");
+                                      try {
+                                        await (
+                                          CampusDatabase as any
+                                        ).updateSettings(String(settingsId), {
+                                          registration_deadline: newDeadline,
+                                        });
+                                        setRegDeadlineEditing(false);
+                                        await loadData();
+                                        toast.success("Calendar updated", {
+                                          id: tId,
+                                          description: `Registration deadline set to ${newDeadline || "—"}.`,
+                                          duration: 4000,
+                                        });
+                                      } catch (err: any) {
+                                        const detail =
+                                          err?.message ||
+                                          JSON.stringify(err?.response?.data) ||
+                                          "Unknown error";
+                                        toast.error("Couldn't update calendar", {
+                                          id: tId,
+                                          description: detail,
+                                          duration: 8000,
+                                        });
+                                      }
+                                    }}
+                                    className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition"
+                                  >
+                                    Save
+                                  </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="flex items-center justify-between gap-3">
+                              <input
+                                type="date"
+                                readOnly
+                                className="flex-1 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-sm font-mono text-slate-900 cursor-pointer"
+                                value={regRaw?.slice(0, 10) ?? ""}
+                                onClick={() => {
+                                  setRegDeadlineDraft(regRaw?.slice(0, 10) ?? "");
+                                  setRegDeadlineEditing(true);
+                                }}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRegDeadlineDraft(regRaw?.slice(0, 10) ?? "");
+                                  setRegDeadlineEditing(true);
+                                }}
+                                className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition shrink-0"
+                              >
+                                Edit
+                              </button>
+                            </div>
+                          )}
                           <p className="text-[11px] text-slate-400 mt-2 leading-relaxed">
                             Changing this updates the timeline milestone and the
                             registration enforcement for students.

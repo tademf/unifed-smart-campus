@@ -51,7 +51,13 @@ export function DepartmentHeadDashboard({ user, onLogout }: { user: User; onLogo
   const [circulars, setCirculars] = useState<Circular[]>([]);
   const [toasts, setToasts] = useState<ToastShape[]>([]);
   const [now, setNow] = useState<Date>(new Date());
+// Dynamic department information
+const departmentName =
+  user.department?.trim() || "Department Not Assigned";
 
+const collegeName = "College of Informatics";
+
+const departmentSubtitle = `${collegeName} • ${departmentName}`;
   // R1-7: Board instructors memo — filtered to this dept or those already teaching here
   const boardInstructors = useMemo(() => {
     const dept = String(user.department || "").trim().toLowerCase();
@@ -481,7 +487,7 @@ export function DepartmentHeadDashboard({ user, onLogout }: { user: User; onLogo
       <UniversityTopBar
         user={user} onLogout={onLogout}
         portalTitle="Department Chair & Academic Council"
-        portalSubtitle="College of Informatics • Department of Software Engineering"
+portalSubtitle={departmentSubtitle}
         badgeText="DEPARTMENT HEAD" badgeType="faculty"
         onToggleMobileNav={() => setIsMobileNavOpen((prev) => !prev)}
         isMobileNavOpen={isMobileNavOpen}
@@ -507,7 +513,9 @@ export function DepartmentHeadDashboard({ user, onLogout }: { user: User; onLogo
                   </div>
                   <div className="min-w-0">
                     <h4 className="text-xs font-bold text-white truncate">{user.fullName}</h4>
-                    <p className="text-[10px] font-mono text-amber-400 font-bold">DEPT HEAD</p>
+<p className="text-[10px] font-mono text-amber-400 font-bold truncate">
+  {departmentName}
+</p>
                   </div>
                 </div>
                 <button
@@ -587,7 +595,9 @@ export function DepartmentHeadDashboard({ user, onLogout }: { user: User; onLogo
             </div>
             <div className="min-w-0">
               <h4 className="text-xs font-bold text-white truncate">{user.fullName}</h4>
-              <p className="text-[10px] font-mono text-amber-400 font-bold">DEPT OF SOFTWARE ENG.</p>
+<p className="text-[10px] font-mono text-amber-400 font-bold truncate">
+  {departmentName}
+</p>
             </div>
           </div>
           <nav className="p-3.5 flex-1 space-y-1">
@@ -625,11 +635,13 @@ export function DepartmentHeadDashboard({ user, onLogout }: { user: User; onLogo
             ))}
           </nav>
           <div className="p-4 border-t border-slate-800/80 bg-slate-950/60 text-xs font-mono text-slate-400 space-y-1">
-            <p>Staff ID: <span className="text-amber-400">{user.staffId || "DH101"}</span></p>
-            <p>College: Informatics</p>
-            <p className="text-[10px] text-slate-500 pt-1 border-t border-slate-800/50">Status: Department Chair</p>
-          </div>
-        </aside>
+<p>Staff ID: <span className="text-amber-400">{user.staffId || "DH101"}</span></p>
+<p>Department: <span className="text-slate-300">{departmentName}</span></p>
+<p className="text-[10px] text-slate-500 pt-1 border-t border-slate-800/50">
+  Status: Department Chair
+</p>
+</div>
+</aside>
 
         <main className="flex-1 overflow-y-auto min-w-0">
           <div className="relative overflow-hidden bg-gradient-to-br from-[#071526] via-[#0b2136] to-[#0d2942]">
@@ -1939,28 +1951,43 @@ function ReassignBoard({
 
           <div className="flex-1 overflow-x-auto overflow-y-hidden p-4 sm:p-6">
             <div className="flex items-stretch gap-3 sm:gap-4 h-full min-w-max">
-              {columns.map((col, i) => {
-                const isOverloaded = col.load >= MAX_LOAD;
-                const isWarn = col.load === MAX_LOAD - 1;
-                const isHover = hoverColumnId === col.id;
-                const isUnassigned = col.id === null;
+             {columns.map((col, i) => {
+  const isOverloaded = col.load >= MAX_LOAD;
+  const isWarn = col.load === MAX_LOAD - 1;
+  const isUnassigned = col.id === null;
 
-                return (
-                  <motion.div
-                    key={col.id ?? "__unassigned__"}
-                    initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }}
-                    transition={{ delay: i * 0.04 }}
-                    onDragOver={(e) => { e.preventDefault(); setHoverColumnId(col.id); }}
-                    onDragLeave={() => { if (hoverColumnId === col.id) setHoverColumnId(null); }}
-                    onDrop={(e) => { e.preventDefault(); handleDrop(col.id); }}
-                    className={`relative flex flex-col w-64 shrink-0 rounded-2xl border transition-colors overflow-hidden ${
-                      isUnassigned
-                        ? "bg-slate-900/60 border-slate-700"
-                        : isHover
-                        ? "bg-emerald-950/40 border-emerald-500/60"
-                        : "bg-slate-900/60 border-slate-800"
-                    }`}
-                  >
+  // Unique identifier for assigned and unassigned columns
+  const dropId = col.id ?? "__unassigned__";
+  const isHover = hoverColumnId === dropId;
+
+  return (
+    <motion.div
+      key={dropId}
+      initial={{ opacity: 0, y: 16 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ delay: i * 0.04 }}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setHoverColumnId(dropId);
+      }}
+      onDragLeave={() => {
+        if (hoverColumnId === dropId) {
+          setHoverColumnId(null);
+        }
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        handleDrop(col.id);
+        setHoverColumnId(null);
+      }}
+      className={`relative flex flex-col w-64 shrink-0 rounded-2xl border transition-colors overflow-hidden ${
+        isUnassigned
+          ? "bg-slate-900/60 border-slate-700"
+          : isHover
+          ? "bg-emerald-950/40 border-emerald-500/60"
+          : "bg-slate-900/60 border-slate-800"
+      }`}
+    >
                     <div className="p-3 border-b border-slate-800 flex items-center justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex items-center space-x-1.5">
@@ -2538,16 +2565,36 @@ function CircularsPanel({
     (a, b) => Number(b.pinned) - Number(a.pinned) || b.at.getTime() - a.at.getTime()
   );
 
-  const handleSend = async () => {
-    if (!ready) return;
-    setSending(true);
-    try {
-      await onSend({ title: title.trim(), body: body.trim(), audience, priority });
-      setTitle(""); setBody(""); setPriority("Normal");
-    } finally {
-      setSending(false);
-    }
-  };
+
+const handleSend = async () => {
+  if (!ready) return;
+
+  setSending(true);
+
+  try {
+    await onSend({
+      title: title.trim(),
+      body: body.trim(),
+      audience,
+      priority,
+    });
+
+    setTitle("");
+    setBody("");
+    setPriority("Normal");
+  } catch (error) {
+    console.error("Failed to save circular:", error);
+
+    window.alert(
+      error instanceof Error
+        ? `Failed to save circular: ${error.message}`
+        : "Failed to save circular. Please try again."
+    );
+  } finally {
+    setSending(false);
+  }
+};
+
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
@@ -2697,8 +2744,7 @@ function CircularsPanel({
         {sorted.length === 0 && (
           <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center space-y-2">
             <Megaphone className="w-10 h-10 text-slate-300 mx-auto" />
-            <p className="text-sm text-slate-400">Sent circulars will appear here.</p>
-            <p className="text-[11px] text-slate-400">Write your first message on the left to get started.</p>
+<p className="text-sm text-slate-400">Saved drafts will appear here.</p>            <p className="text-[11px] text-slate-400">Write your first message on the left to get started.</p>
           </div>
         )}
       </div>
